@@ -434,6 +434,8 @@ export interface Delivery {
   storePaidAmount?: number;
   storeExpenseDeducted?: number;
   storeSettlementId?: string;
+  settlementStatus?: 'liquidada';
+  settlementReceiptId?: string;
   storePaymentReference?: string;
   driverPaidAt?: string;
   driverPaidBy?: string;
@@ -475,6 +477,8 @@ export interface Transaction {
   createdByUid?: string;
   storePaidAt?: string;
   storePaidAmount?: number;
+  settlementStatus?: 'liquidada';
+  settlementReceiptId?: string;
   storePaymentReference?: string;
   trackingNumber: string;
   storeId: string;

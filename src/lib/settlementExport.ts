@@ -14,6 +14,7 @@ const records = (rows: ReconciledSale[]) => rows.map(row => ({
   'Pago neto RD$': row.delivery.storePaidAt ? row.delivery.storePaidAmount ?? row.storePayable : '',
   'Pago tienda': row.delivery.storePaidAt ? 'Pagado' : 'Pendiente',
   'Referencia de pago': row.delivery.storePaymentReference || '',
+  'Comprobante': row.delivery.settlementReceiptId ? 'Imagen registrada' : 'Sin imagen histórica',
   'Transacción vinculada': row.transaction?.id || 'Falta transacción histórica',
 }));
 

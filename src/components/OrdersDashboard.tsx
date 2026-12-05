@@ -8,6 +8,8 @@ import { sanpiManager } from '../lib/storeManager';
 import { reconcileSales } from '../lib/accountingReconciliation';
 import { normalizeDeliveryStatus } from '../lib/deliveryWorkflow';
 import { canSettleStoreOrder } from '../lib/storeSettlementSelection';
+import { prepareSettlementReceipt } from '../lib/settlementReceipt';
+import { SettlementReceiptViewer } from './SettlementReceiptViewer';
 
 interface Props { currentUser: UserProfile | null; deliveries: Delivery[]; stores: Store[]; transactions: Transaction[]; landingPages: LandingPageConfig[] }
 const money = (value: number) => new Intl.NumberFormat('es-DO', { style: 'currency', currency: 'DOP' }).format(value || 0);
@@ -24,6 +26,8 @@ export const OrdersDashboard: React.FC<Props> = ({ currentUser, deliveries, stor
   const [expanded, setExpanded] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [paymentReference, setPaymentReference] = useState('');
+  const [paymentReceipt, setPaymentReceipt] = useState<File | null>(null);
+  const [receiptInputKey, setReceiptInputKey] = useState(0);
   const [settling, setSettling] = useState(false);
   const [settlementMessage, setSettlementMessage] = useState('');
   const superAdmin = isSuperAdmin(currentUser?.email);
@@ -55,22 +59,21 @@ export const OrdersDashboard: React.FC<Props> = ({ currentUser, deliveries, stor
   const reset = () => { setSearch(''); setStatus('all'); setStoreId('all'); setChannel('all'); setFrom(''); setTo(''); setPage(1); setExpanded(null); setSelectedIds([]); };
   const toggleOrder = (id: string) => setSelectedIds(previous => previous.includes(id) ? previous.filter(item => item !== id) : previous.length < 50 ? [...previous, id] : previous);
   const settleSelected = async () => {
-    if (!admin || !currentUser?.uid || settling || !paymentReference.trim() || !selectedRows.length) return;
+    if (!admin || !currentUser?.uid || settling || !paymentReference.trim() || !paymentReceipt || !selectedRows.length || !selectedStoreId) return;
     const reference = paymentReference.trim();
     const storeName = storeNames.get(selectedStoreId || '') || 'la tienda';
-    if (!window.confirm(`Confirmar pago ya realizado a ${storeName}\n${selectedRows.length} órdenes · ${money(selectedTotal)}\nReferencia: ${reference}\n\nEsta acción registrará la liquidación en cada guía.`)) return;
+    if (!window.confirm(`Confirmar pago ya realizado a ${storeName}\n${selectedRows.length} órdenes · ${money(selectedTotal)}\nReferencia: ${reference}\nComprobante: ${paymentReceipt.name}\n\nEsta acción registrará la liquidación en cada guía.`)) return;
     setSettling(true);
-    let completed = 0;
-    const failed: string[] = [];
-    for (const row of selectedRows) {
-      try {
-        await sanpiManager.recordSettlement(row.delivery.id, 'store', currentUser.uid, row.storePayable, reference);
-        completed++;
-      } catch { failed.push(row.delivery.trackingNumber || row.delivery.id); }
+    try {
+      const receiptDataUrl = await prepareSettlementReceipt(paymentReceipt);
+      const result = await sanpiManager.recordStoreBatchSettlement(selectedStoreId, selectedRows.map(row => row.delivery.id), [], currentUser.uid, reference, receiptDataUrl);
+      setSelectedIds([]);
+      setPaymentReference('');
+      setPaymentReceipt(null); setReceiptInputKey(value => value + 1);
+      setSettlementMessage(`${result.count} órdenes liquidadas a ${storeName}. Comprobante guardado.`);
+    } catch (error) {
+      setSettlementMessage(error instanceof Error ? error.message : 'No se pudo registrar la liquidación.');
     }
-    setSelectedIds(failed.length ? selectedRows.filter(row => failed.includes(row.delivery.trackingNumber || row.delivery.id)).map(row => row.delivery.id) : []);
-    if (!failed.length) setPaymentReference('');
-    setSettlementMessage(`${completed} orden(es) marcadas como pagadas a ${storeName}.${failed.length ? ` ${failed.length} no se pudieron liquidar: ${failed.join(', ')}. Revisa los permisos, el estado y la conexión.` : ''}`);
     setSettling(false);
   };
   if (!canViewOrders(currentUser, superAdmin)) return <section className="rounded-2xl border bg-white p-10 text-center"><Package className="mx-auto mb-4 text-slate-400" /><h1 className="text-xl font-bold">Panel de órdenes</h1><p className="mt-2 text-slate-500">Inicia sesión con una cuenta de administrador, tienda o dropshipper para consultar tus órdenes.</p></section>;
@@ -92,7 +95,7 @@ export const OrdersDashboard: React.FC<Props> = ({ currentUser, deliveries, stor
     {admin && <div className="rounded-2xl border border-violet-200 bg-violet-50 p-5 space-y-4">
       <div><h2 className="font-bold text-violet-950">Liquidar órdenes entregadas a tiendas</h2><p className="mt-1 text-xs text-violet-800">Selecciona entregas de una sola tienda. Las guías sin comisión confirmada deben revisarse en Contabilidad. Registrar aquí deja constancia de un pago ya realizado; no envía dinero.</p></div>
       <div className="flex flex-wrap items-center gap-3"><button type="button" onClick={() => setSelectedIds(previous => [...new Set([...previous, ...pageEligible.map(order => order.id)])].slice(0, 50))} disabled={!pageEligible.length || settling} className="rounded-lg border border-violet-300 bg-white px-3 py-2 text-xs font-bold disabled:opacity-50">Seleccionar entregadas de esta página</button><button type="button" onClick={() => setSelectedIds([])} disabled={!selectedIds.length || settling} className="text-xs font-semibold text-violet-700 disabled:opacity-50">Limpiar selección</button><span className="text-sm font-bold text-violet-950">{selectedRows.length} seleccionadas · {money(selectedTotal)} a tienda</span></div>
-      <div className="flex flex-wrap items-end gap-3"><label className="min-w-[230px] flex-1 text-xs font-semibold text-violet-950">Referencia del pago realizado<input value={paymentReference} onChange={event => setPaymentReference(event.target.value)} maxLength={100} placeholder="Transferencia o recibo" className="order-input mt-1 bg-white" /></label><button type="button" onClick={settleSelected} disabled={!selectedRows.length || !paymentReference.trim() || settling} className="rounded-xl bg-violet-700 px-5 py-3 text-sm font-bold text-white disabled:opacity-50">{settling ? 'Registrando…' : 'Marcar seleccionadas como pagadas'}</button></div>
+      <div className="flex flex-wrap items-end gap-3"><label className="min-w-[230px] flex-1 text-xs font-semibold text-violet-950">Referencia del pago realizado<input value={paymentReference} onChange={event => setPaymentReference(event.target.value)} maxLength={100} placeholder="Transferencia o recibo" className="order-input mt-1 bg-white" /></label><label className="min-w-[230px] flex-1 text-xs font-semibold text-violet-950">Imagen del comprobante *<input key={receiptInputKey} type="file" accept="image/jpeg,image/png,image/webp" onChange={event => setPaymentReceipt(event.target.files?.[0] || null)} className="order-input mt-1 bg-white" /></label><button type="button" onClick={settleSelected} disabled={!selectedRows.length || !paymentReference.trim() || !paymentReceipt || settling} className="rounded-xl bg-violet-700 px-5 py-3 text-sm font-bold text-white disabled:opacity-50">{settling ? 'Registrando…' : 'Liquidar con comprobante'}</button></div>
       {settlementMessage && <p role="status" className="text-sm text-violet-900">{settlementMessage}</p>}
     </div>}
     <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-xs">
@@ -118,11 +121,11 @@ export const OrdersDashboard: React.FC<Props> = ({ currentUser, deliveries, stor
             <div className="min-w-0"><p className="text-sm font-bold truncate">{order.trackingNumber || order.id}</p><p className="text-xs text-slate-500 truncate mt-1">{order.customerName}</p></div>
             <div className="min-w-0"><p className="text-xs font-semibold truncate">{storeNames.get(order.storeId) || 'Tienda no disponible'}</p><p className="mt-1 text-[11px] text-slate-400">{isDropshippingOrder(order) ? 'Pimdrop' : 'Marketplace'}</p></div>
             <span className="text-xs text-slate-500">{date(order.createdAt)}</span><span className="text-sm font-semibold">{money(order.totalCodAmount)}</span>
-            <div className="justify-self-start space-y-1"><span className={`inline-block text-[11px] font-semibold border rounded-full px-2.5 py-1 ${state.color}`}>{state.label}</span>{order.storePaidAt && <span className="block text-[11px] font-bold text-emerald-700">Pagada a tienda</span>}{row?.delivered && !order.storePaidAt && <span className="block text-[11px] font-semibold text-amber-700">Pago pendiente</span>}</div><ChevronDown className={`h-4 w-4 justify-self-end text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`} />
+            <div className="justify-self-start space-y-1"><span className={`inline-block text-[11px] font-semibold border rounded-full px-2.5 py-1 ${state.color}`}>{state.label}</span>{order.storePaidAt && <><span className="block text-[11px] font-bold text-emerald-700">Liquidada a tienda</span>{admin && order.settlementReceiptId && <SettlementReceiptViewer receiptId={order.settlementReceiptId} />}</>}{row?.delivered && !order.storePaidAt && <span className="block text-[11px] font-semibold text-amber-700">Pago pendiente</span>}</div><ChevronDown className={`h-4 w-4 justify-self-end text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`} />
           </button>
           </div>
           {open && <div id={`order-${order.id}`} className="bg-slate-50 px-4 sm:px-6 py-6 grid sm:grid-cols-2 xl:grid-cols-3 gap-6 text-sm">
-            <div><h3 className="font-bold mb-3">Detalle del pedido</h3><p>{order.articleName}</p><p className="text-xs text-slate-500 mt-2 break-all">ID: {order.id}</p><dl className="mt-4 space-y-2"><div className="flex justify-between gap-3"><dt className="text-slate-500">Producto</dt><dd>{money(order.basePrice)}</dd></div><div className="flex justify-between gap-3"><dt className="text-slate-500">Envío</dt><dd>{money(order.shippingFee)}</dd></div><div className="flex justify-between gap-3 font-semibold"><dt>Total</dt><dd>{money(order.totalCodAmount)}</dd></div></dl><p className="mt-3 text-xs text-slate-500">Pago: {order.paymentMethod || 'No especificado'}</p>{order.dropshipperName && <p className="mt-2 text-xs text-slate-500">Dropshipper: {order.dropshipperName}</p>}{order.storePaidAt ? <p className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900"><strong>Pagada a tienda{order.storePaidAmount !== undefined ? `: ${money(order.storePaidAmount)}` : ''}</strong><br />Fecha: {date(order.storePaidAt)}{order.storePaymentReference && <><br />Referencia: {order.storePaymentReference}</>}</p> : row?.delivered && <p className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-900">Liquidación a tienda pendiente</p>}</div>
+            <div><h3 className="font-bold mb-3">Detalle del pedido</h3><p>{order.articleName}</p><p className="text-xs text-slate-500 mt-2 break-all">ID: {order.id}</p><dl className="mt-4 space-y-2"><div className="flex justify-between gap-3"><dt className="text-slate-500">Producto</dt><dd>{money(order.basePrice)}</dd></div><div className="flex justify-between gap-3"><dt className="text-slate-500">Envío</dt><dd>{money(order.shippingFee)}</dd></div><div className="flex justify-between gap-3 font-semibold"><dt>Total</dt><dd>{money(order.totalCodAmount)}</dd></div></dl><p className="mt-3 text-xs text-slate-500">Pago: {order.paymentMethod || 'No especificado'}</p>{order.dropshipperName && <p className="mt-2 text-xs text-slate-500">Dropshipper: {order.dropshipperName}</p>}{order.storePaidAt ? <p className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900"><strong>Liquidada a tienda{order.storePaidAmount !== undefined ? `: ${money(order.storePaidAmount)}` : ''}</strong><br />Fecha: {date(order.storePaidAt)}{order.storePaymentReference && <><br />Referencia: {order.storePaymentReference}</>}</p> : row?.delivered && <p className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-900">Liquidación a tienda pendiente</p>}</div>
             <div><h3 className="font-bold mb-3">Cliente y entrega</h3><p>{order.customerName}</p><p className="text-slate-500 mt-1">{order.customerPhone}</p><p className="text-slate-500 mt-3">{order.address}</p><p className="text-slate-500">{order.city}, {order.province}</p><p className="text-xs text-slate-500 mt-3">Transportista: {order.carrierName || order.logisticsProviderName || 'Por asignar'}</p>{order.notes && <p className="text-xs text-slate-500 mt-3">Notas: {order.notes}</p>}</div>
             <div><h3 className="font-bold mb-3">Historial de estados</h3>{order.history?.length ? <ol className="border-l-2 border-violet-100 pl-4 space-y-4">{[...order.history].sort((a,b) => (Date.parse(b.date) || 0) - (Date.parse(a.date) || 0)).map((entry, i) => <li key={i}><p className="text-xs font-semibold">{ORDER_STATUSES[entry.status as keyof typeof ORDER_STATUSES]?.label || entry.status}</p><p className="text-[11px] text-slate-400 mt-1">{date(entry.date)}</p><p className="text-xs text-slate-500 mt-1">{entry.note}</p></li>)}</ol> : <p className="text-xs text-slate-500">Sin movimientos registrados.</p>}<button type="button" onClick={() => downloadShippingLabel(order, stores.find(store => store.id === order.storeId), sanpiManager.siteConfig).catch(error => alert(`No se pudo generar la etiqueta: ${error instanceof Error ? error.message : String(error)}`))} className="mt-4 inline-flex items-center gap-2 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800"><Download size={15} /> Etiqueta PDF 4×6</button></div>
           </div>}
