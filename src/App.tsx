@@ -489,6 +489,7 @@ export default function App() {
               featuredArticles={resolveFeaturedArticles(featuredArticleIds, articles)}
               onSelectArticle={setSelectedArticle}
               onTrackSearch={(guide) => { setTrackingQuery(guide); setCurrentView('track'); }}
+              onProductSearch={(query) => { setSearchQuery(query); document.getElementById('catalogo')?.scrollIntoView({ behavior: 'smooth' }); }}
               config={siteConfig}
             />
 

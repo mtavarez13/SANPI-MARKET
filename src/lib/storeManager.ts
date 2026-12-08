@@ -21,8 +21,6 @@ import { INITIAL_ARTICLES, INITIAL_STORES, INITIAL_SUBSCRIPTIONS, INITIAL_LANDIN
 import { DEFAULT_SITE_THEME_CONFIG, DEFAULT_BANK_ACCOUNTS } from '../data/siteThemePresets';
 import { speakSanpi } from './audioTTS';
 import { initialDeliveryStatus, normalizeDeliveryStatus, totalToCollect, validateDeliveryTransition } from './deliveryWorkflow';
-import { reconcileSales } from './accountingReconciliation';
-import { allocateStoreExpenses } from './financialAudit';
 import { isValidSettlementReceiptDataUrl } from './settlementReceipt';
 import { carrierGuideFor, matchesDeliveryGuide } from './trackingAliases';
 import { createCodTrackingNumber } from './trackingNumber';
@@ -1310,15 +1308,12 @@ export class SanpiStoreManager {
     if (kind === 'store' && this.expenses.some(expense => expense.storeId === delivery.storeId && expense.deductFromStoreSettlement && !expense.settledAt)) {
       throw new Error('Hay gastos pendientes de deducir. Usa la liquidación conjunta de Contabilidad.');
     }
-    const guideAliases = [delivery.trackingNumber, delivery.externalOrderId, delivery.id]
-      .filter(Boolean).map(value => String(value).trim().toLowerCase());
-    const linked = kind === 'store' ? this.transactions.find(item =>
-      item.storeId === delivery.storeId && guideAliases.includes(String(item.trackingNumber || '').trim().toLowerCase())) : undefined;
+    if (kind === 'store') {
+      await this.recordStoreBatchSettlement(delivery.storeId, [deliveryId], [], paidBy, reference, receiptDataUrl!);
+      return;
+    }
     const paidAt = new Date().toISOString();
-    const receiptId = kind === 'store' ? crypto.randomUUID() : undefined;
-    const fields = kind === 'store'
-      ? { storePaidAt: paidAt, storePaidBy: paidBy, storePaidAmount: paidAmount, storePaymentReference: reference.trim(), settlementStatus: 'liquidada', settlementReceiptId: receiptId, storeSettlementId: receiptId }
-      : { driverPaidAt: paidAt, driverPaidBy: paidBy, driverPaidAmount: paidAmount, driverPaymentReference: reference.trim() };
+    const fields = { driverPaidAt: paidAt, driverPaidBy: paidBy, driverPaidAmount: paidAmount, driverPaymentReference: reference.trim() };
 
     await runTransaction(db, async transaction => {
       const deliveryRef = doc(db, 'deliveries', delivery.id);
@@ -1326,99 +1321,39 @@ export class SanpiStoreManager {
       if (!deliverySnapshot.exists()) throw new Error('La guía ya no existe en Firestore.');
       const live = deliverySnapshot.data() as Delivery;
       if (normalizeDeliveryStatus(live.status) !== 'entregado') throw new Error('La entrega ya no está completada.');
-      if (kind === 'store' ? live.storePaidAt : live.driverPaidAt) throw new Error('Este pago ya fue registrado.');
-      const txRef = linked ? doc(db, 'transactions', linked.id) : null;
-      const txSnapshot = txRef ? await transaction.get(txRef) : null;
-      if (kind === 'store' && receiptId && receiptDataUrl) transaction.set(doc(db, 'settlement_receipts', receiptId), {
-        imageDataUrl: receiptDataUrl, storeId: live.storeId, deliveryIds: [deliveryId],
-        reference: reference.trim(), amountGross: paidAmount, amountDeducted: 0, amountNet: paidAmount,
-        createdAt: paidAt, createdBy: paidBy
-      });
+      if (live.driverPaidAt) throw new Error('Este pago ya fue registrado.');
       transaction.update(deliveryRef, fields);
-      if (kind === 'store' && txRef && txSnapshot?.exists()) transaction.update(txRef, {
-        storePaidAt: paidAt, storePaidAmount: paidAmount, storePaymentReference: reference.trim(), settlementStatus: 'liquidada', settlementReceiptId: receiptId
-      });
     });
 
     Object.assign(delivery, fields);
-    if (kind === 'store' && linked) Object.assign(linked, { storePaidAt: paidAt, storePaidAmount: paidAmount, storePaymentReference: reference.trim(), settlementStatus: 'liquidada', settlementReceiptId: receiptId });
     this.saveToLocalStorage();
     this.notify();
   }
 
-  /** Atomically settles a store batch and its approved manual deductions. No money is transferred here. */
+  /** Records a store payout on the authenticated server with one private receipt. */
   public async recordStoreBatchSettlement(storeId: string, deliveryIds: string[], expenseIds: string[], paidBy: string, reference: string, receiptDataUrl: string) {
     const actor = auth.currentUser;
-    if (!actor || actor.isAnonymous || actor.uid !== paidBy || !storeId || !reference.trim()) throw new Error('Sesión o referencia no válida.');
-    if (!isValidSettlementReceiptDataUrl(receiptDataUrl)) throw new Error('Adjunta una imagen válida del comprobante antes de liquidar.');
-    if (!deliveryIds.length || deliveryIds.length > 50 || expenseIds.length > 100 || new Set(deliveryIds).size !== deliveryIds.length || new Set(expenseIds).size !== expenseIds.length) {
-      throw new Error('Selecciona entre 1 y 50 guías diferentes.');
-    }
-    const pendingExpenses = this.expenses.filter(expense => expense.storeId === storeId && expense.deductFromStoreSettlement && !expense.settledAt);
-    if (pendingExpenses.length && !expenseIds.length) throw new Error('Esta tienda tiene gastos pendientes de deducir. Liquida desde Contabilidad.');
-    if (pendingExpenses.length !== expenseIds.length || pendingExpenses.some(expense => !expenseIds.includes(expense.id))) {
-      throw new Error('La selección de gastos cambió. Actualiza el balance.');
-    }
-    const settlementId = crypto.randomUUID();
-    const paidAt = new Date().toISOString();
-    const result = await runTransaction(db, async transaction => {
-      const deliveryDocs = [];
-      for (const id of deliveryIds) {
-        const ref = doc(db, 'deliveries', id);
-        const snapshot = await transaction.get(ref);
-        if (!snapshot.exists()) throw new Error(`La guía ${id} no existe.`);
-        const live = snapshot.data() as Delivery;
-        if (live.storeId !== storeId || normalizeDeliveryStatus(live.status) !== 'entregado' || live.storePaidAt) throw new Error(`La guía ${id} ya no está pendiente de liquidar.`);
-        deliveryDocs.push({ ref, live });
-      }
-      const linkedDocs = [];
-      for (const item of deliveryDocs) {
-        const aliases = [item.live.trackingNumber, item.live.externalOrderId, item.live.id].filter(Boolean).map(value => String(value).trim().toLowerCase());
-        const linked = this.transactions.find(candidate => candidate.storeId === storeId && aliases.includes(String(candidate.trackingNumber || '').trim().toLowerCase()));
-        const ref = linked ? doc(db, 'transactions', linked.id) : null;
-        const snapshot = ref ? await transaction.get(ref) : null;
-        linkedDocs.push({ ref, linked: snapshot?.exists() ? snapshot.data() as Transaction : undefined });
-      }
-      const expenseDocs = [];
-      for (const id of expenseIds) {
-        const ref = doc(db, 'expenses', id);
-        const snapshot = await transaction.get(ref);
-        if (!snapshot.exists()) throw new Error('Un gasto ya no existe.');
-        const live = snapshot.data() as Expense;
-        if (live.storeId !== storeId || !live.deductFromStoreSettlement || live.settledAt || !Number.isFinite(live.amount) || live.amount <= 0) throw new Error('Un gasto cambió o ya fue aplicado.');
-        expenseDocs.push({ ref, live });
-      }
-      const payables = deliveryDocs.map((item, index) => reconcileSales([item.live], linkedDocs[index].linked ? [linkedDocs[index].linked!] : [], this.stores)[0].storePayable);
-      const expenseTotal = expenseDocs.reduce((total, item) => total + item.live.amount, 0);
-      const allocations = allocateStoreExpenses(payables, expenseTotal);
-      transaction.set(doc(db, 'settlement_receipts', settlementId), {
-        imageDataUrl: receiptDataUrl, storeId, deliveryIds, reference: reference.trim(),
-        amountGross: allocations.reduce((total, item) => total + item.gross, 0),
-        amountDeducted: expenseTotal,
-        amountNet: allocations.reduce((total, item) => total + item.paid, 0),
-        createdAt: paidAt, createdBy: paidBy
-      });
-      deliveryDocs.forEach((item, index) => {
-        const allocation = allocations[index];
-        const fields = { storePaidAt: paidAt, storePaidBy: paidBy, storePaidAmount: allocation.paid, storeExpenseDeducted: allocation.deducted, storeSettlementId: settlementId, settlementStatus: 'liquidada', settlementReceiptId: settlementId, storePaymentReference: reference.trim() };
-        transaction.update(item.ref, fields);
-        if (linkedDocs[index].ref && linkedDocs[index].linked) transaction.update(linkedDocs[index].ref!, { storePaidAt: paidAt, storePaidAmount: allocation.paid, storePaymentReference: reference.trim(), settlementStatus: 'liquidada', settlementReceiptId: settlementId });
-      });
-      expenseDocs.forEach(item => transaction.update(item.ref, { settledAt: paidAt, settlementReference: reference.trim(), settlementGroupId: settlementId }));
-      return { allocations, expenseTotal };
+    if (!actor || actor.isAnonymous || actor.uid !== paidBy) throw new Error('Inicia sesión como administrador.');
+    if (!isValidSettlementReceiptDataUrl(receiptDataUrl)) throw new Error('Adjunta una imagen válida del comprobante.');
+    const response = await fetch('/api/settlements/store', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await actor.getIdToken()}` },
+      body: JSON.stringify({ storeId, deliveryIds, expenseIds, reference, receiptDataUrl })
     });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || !payload.success) throw new Error(payload.message || 'No se pudo registrar la liquidación.');
+    const result = payload.result as { receiptId: string; paidAt: string; count: number; gross: number; expenses: number; paid: number; allocations: { paid: number; deducted: number }[] };
     result.allocations.forEach((allocation, index) => {
       const delivery = this.deliveries.find(item => item.id === deliveryIds[index]);
-      if (delivery) Object.assign(delivery, { storePaidAt: paidAt, storePaidBy: paidBy, storePaidAmount: allocation.paid, storeExpenseDeducted: allocation.deducted, storeSettlementId: settlementId, settlementStatus: 'liquidada', settlementReceiptId: settlementId, storePaymentReference: reference.trim() });
+      if (delivery) Object.assign(delivery, { storePaidAt: result.paidAt, storePaidBy: paidBy, storePaidAmount: allocation.paid, storeExpenseDeducted: allocation.deducted, storeSettlementId: result.receiptId, settlementStatus: 'liquidada', settlementReceiptId: result.receiptId, storePaymentReference: reference.trim() });
       const linked = this.transactions.find(item => item.storeId === storeId && item.trackingNumber === delivery?.trackingNumber);
-      if (linked) Object.assign(linked, { storePaidAt: paidAt, storePaidAmount: allocation.paid, storePaymentReference: reference.trim(), settlementStatus: 'liquidada', settlementReceiptId: settlementId });
+      if (linked) Object.assign(linked, { storePaidAt: result.paidAt, storePaidAmount: allocation.paid, settlementStatus: 'liquidada', settlementReceiptId: result.receiptId, storePaymentReference: reference.trim() });
     });
-    expenseIds.forEach(id => { const expense = this.expenses.find(item => item.id === id); if (expense) Object.assign(expense, { settledAt: paidAt, settlementReference: reference.trim(), settlementGroupId: settlementId }); });
+    expenseIds.forEach(id => { const expense = this.expenses.find(item => item.id === id); if (expense) Object.assign(expense, { settledAt: result.paidAt, settlementReference: reference.trim(), settlementGroupId: result.receiptId }); });
     this.saveToLocalStorage();
     this.notify();
-    return { count: deliveryIds.length, gross: result.allocations.reduce((total, item) => total + item.gross, 0), expenses: result.expenseTotal, paid: result.allocations.reduce((total, item) => total + item.paid, 0) };
+    return result;
   }
-
   /** Find a delivery by Sanpi, order, or carrier guide and return current status. */
   public async trackPackage(orderId: string): Promise<{ delivery: Delivery; courier?: UserLocationProfile | null }> {
     const cleanId = orderId.trim();

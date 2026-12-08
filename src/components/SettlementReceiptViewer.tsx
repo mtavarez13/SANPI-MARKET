@@ -14,7 +14,7 @@ export const SettlementReceiptViewer: React.FC<{ receiptId: string }> = ({ recei
       const value = snapshot.data()?.imageDataUrl;
       if (!isValidSettlementReceiptDataUrl(value)) throw new Error('Comprobante no disponible.');
       setImage(value);
-    } catch { setError('No se pudo abrir el comprobante. Comprueba tu acceso de administrador.'); }
+    } catch { setError('No se pudo abrir el comprobante. Comprueba que tu cuenta tenga acceso a esta tienda.'); }
     finally { setLoading(false); }
   };
   return <>

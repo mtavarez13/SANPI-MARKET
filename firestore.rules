@@ -148,7 +148,11 @@ service cloud.firestore {
 
     // One compressed image per payout. Only administrators can create or view receipts.
     match /settlement_receipts/{receiptId} {
-      allow get: if isAdmin();
+      allow get: if isAdmin() || (isRegisteredUser()
+        && resource.data.storeId is string
+        && exists(/databases/$(database)/documents/stores/$(resource.data.storeId))
+        && (get(/databases/$(database)/documents/stores/$(resource.data.storeId)).data.ownerId == request.auth.uid
+          || get(/databases/$(database)/documents/stores/$(resource.data.storeId)).data.ownerEmail == request.auth.token.email));
       allow list, update, delete: if false;
       allow create: if isAdmin()
         && request.resource.data.imageDataUrl is string

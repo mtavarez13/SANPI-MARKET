@@ -6,9 +6,9 @@ var __getProtoOf = Object.getPrototypeOf;
 var __hasOwnProp = Object.prototype.hasOwnProperty;
 var __copyProps = (to, from, except, desc) => {
   if (from && typeof from === "object" || typeof from === "function") {
-    for (let key of __getOwnPropNames(from))
-      if (!__hasOwnProp.call(to, key) && key !== except)
-        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+    for (let key2 of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key2) && key2 !== except)
+        __defProp(to, key2, { get: () => from[key2], enumerable: !(desc = __getOwnPropDesc(from, key2)) || desc.enumerable });
   }
   return to;
 };
@@ -128,9 +128,9 @@ function validateGuestOrder(delivery, transaction, article, store, landingPage) 
   if (delivery.shippingFee !== 350 || delivery.deliveryFee !== 350 || delivery.totalCodAmount !== delivery.basePrice + 350 || transaction.shippingFee !== 350 || transaction.total !== delivery.totalCodAmount || delivery.deliveryPayment !== 0 || delivery.isPaidToOffice !== false) return "Totales inv\xE1lidos.";
   if (delivery.paymentMethod !== "COD" || transaction.paymentMethod !== "COD" || delivery.totalToCollect !== delivery.totalCodAmount) return "El checkout de invitado requiere pago contra entrega.";
   if (!["pendiente", "pendiente de recoger pickup"].includes(delivery.status) || transaction.status !== "pendiente") return "Estado inicial inv\xE1lido.";
-  for (const [key, limit] of [["customerName", 120], ["customerPhone", 30], ["province", 100], ["city", 120], ["address", 300]]) {
-    if (!delivery[key] || typeof delivery[key] !== "string" || delivery[key].trim().length < 2 || delivery[key].length > limit) {
-      return `Dato de cliente inv\xE1lido: ${key}.`;
+  for (const [key2, limit] of [["customerName", 120], ["customerPhone", 30], ["province", 100], ["city", 120], ["address", 300]]) {
+    if (!delivery[key2] || typeof delivery[key2] !== "string" || delivery[key2].trim().length < 2 || delivery[key2].length > limit) {
+      return `Dato de cliente inv\xE1lido: ${key2}.`;
     }
   }
   if (!/^[0-9+() -]{8,30}$/.test(delivery.customerPhone)) return "Tel\xE9fono inv\xE1lido.";
@@ -440,7 +440,7 @@ function sachaUpdateFromDocument(guide, remote) {
     throw new CarrierStatusError("La gu\xEDa de Sacha no corresponde a la orden.", 409);
   const status = normalizedCarrierStatus(value("status"));
   if (!status) throw new CarrierStatusError("Sacha devolvi\xF3 un estado desconocido.", 422);
-  const amount = (name) => Number(fields[name]?.integerValue ?? fields[name]?.doubleValue);
+  const amount2 = (name) => Number(fields[name]?.integerValue ?? fields[name]?.doubleValue);
   return {
     providerId: "prov_sacha_pack",
     identifiers: [guide],
@@ -449,8 +449,8 @@ function sachaUpdateFromDocument(guide, remote) {
     courierId: value("deliveryPersonId") || void 0,
     verifiedCustomerPhone: value("customerPhone"),
     verifiedCustomerName: value("customerName"),
-    carrierTotalToCollect: Number.isFinite(amount("totalToCollect")) ? amount("totalToCollect") : void 0,
-    carrierDeliveryFee: Number.isFinite(amount("deliveryFee")) ? amount("deliveryFee") : void 0,
+    carrierTotalToCollect: Number.isFinite(amount2("totalToCollect")) ? amount2("totalToCollect") : void 0,
+    carrierDeliveryFee: Number.isFinite(amount2("deliveryFee")) ? amount2("deliveryFee") : void 0,
     eventTimestamp: remote.updateTime || (/* @__PURE__ */ new Date()).toISOString(),
     notes: `Estado verificado directamente en Sacha Pack: ${status}.`,
     source: "sacha-pull"
@@ -467,6 +467,187 @@ async function syncSachaDelivery(guide) {
   if (!response.ok) throw new CarrierStatusError("No se pudo consultar el estado en Sacha.", 502);
   const remote = await response.json();
   return applyCarrierUpdate(sachaUpdateFromDocument(guide, remote));
+}
+
+// src/lib/settlementServer.ts
+var import_app2 = require("firebase-admin/app");
+var import_auth = require("firebase-admin/auth");
+
+// src/lib/deliveryWorkflow.ts
+var DELIVERY_STATUSES = [
+  "pendiente",
+  "pendiente de recoger pickup",
+  "en tr\xE1nsito",
+  "entregado",
+  "reprogramado",
+  "pendiente de retorno",
+  "retornado a almac\xE9n",
+  "cancelado"
+];
+function normalizeDeliveryStatus(status) {
+  const value = String(status || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ");
+  const aliases = {
+    pending: "pendiente",
+    "pendiente de recoger pickup": "pendiente de recoger pickup",
+    "en transito": "en tr\xE1nsito",
+    "in transit": "en tr\xE1nsito",
+    entregada: "entregado",
+    "entregado al cliente": "entregado",
+    "entrega completada": "entregado",
+    delivered: "entregado",
+    completed: "entregado",
+    completado: "entregado",
+    completada: "entregado",
+    reprogramada: "reprogramado",
+    "intento fallido": "pendiente de retorno",
+    "retornado a almacen": "retornado a almac\xE9n",
+    cancelada: "cancelado",
+    cancelled: "cancelado",
+    canceled: "cancelado"
+  };
+  return aliases[value] || DELIVERY_STATUSES.find((item) => item.normalize("NFD").replace(/[\u0300-\u036f]/g, "") === value) || "pendiente";
+}
+
+// src/lib/accountingReconciliation.ts
+var key = (value) => String(value ?? "").trim().toLowerCase();
+var amount = (value) => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+};
+function reconcileSales(deliveries, transactions, stores) {
+  const byTracking = /* @__PURE__ */ new Map();
+  for (const transaction of transactions) {
+    const tracking = key(transaction.trackingNumber);
+    if (tracking && !byTracking.has(tracking)) byTracking.set(tracking, transaction);
+  }
+  const byStore = new Map(stores.map((store) => [store.id, store]));
+  return deliveries.map((delivery) => {
+    const transaction = [delivery.trackingNumber, delivery.externalOrderId, delivery.id].map((value) => byTracking.get(key(value))).find(Boolean);
+    const productAmount = amount(delivery.basePrice || transaction?.basePrice);
+    const shippingAmount = amount(delivery.deliveryFee ?? delivery.shippingFee ?? transaction?.shippingFee);
+    const hasConfirmedCommission = transaction?.commissionAmount !== void 0;
+    const commissionAmount = hasConfirmedCommission ? amount(transaction?.commissionAmount) : 0;
+    const dropshipperAmount = amount(delivery.dropshipperProfit ?? transaction?.dropshipperProfit);
+    const deliveredHistory = [...delivery.history || []].reverse().find((entry) => normalizeDeliveryStatus(entry.status) === "entregado");
+    return {
+      delivery,
+      transaction,
+      store: byStore.get(delivery.storeId),
+      delivered: normalizeDeliveryStatus(delivery.status) === "entregado",
+      productAmount,
+      shippingAmount,
+      commissionAmount,
+      dropshipperAmount,
+      storePayable: Math.max(0, productAmount - commissionAmount - dropshipperAmount),
+      hasConfirmedCommission,
+      deliveredAt: deliveredHistory?.date || delivery.createdAt
+    };
+  });
+}
+
+// src/lib/financialAudit.ts
+function allocateStoreExpenses(payables, expenseTotal) {
+  if (!payables.length || !Number.isFinite(expenseTotal) || expenseTotal < 0 || payables.some((value) => !Number.isFinite(value) || value < 0)) {
+    throw new Error("Montos de liquidaci\xF3n inv\xE1lidos.");
+  }
+  const gross = payables.reduce((total, value) => total + value, 0);
+  if (expenseTotal > gross) throw new Error("Los gastos superan el monto a liquidar.");
+  let remaining = expenseTotal;
+  return payables.map((value) => {
+    const deducted = Math.min(value, remaining);
+    remaining -= deducted;
+    return { gross: value, deducted, paid: value - deducted };
+  });
+}
+
+// src/lib/settlementReceipt.ts
+var MAX_SETTLEMENT_RECEIPT_CHARS = 5e5;
+function isValidSettlementReceiptDataUrl(value) {
+  return typeof value === "string" && value.length > 100 && value.length <= MAX_SETTLEMENT_RECEIPT_CHARS && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(value);
+}
+
+// src/lib/settlementServer.ts
+var SettlementError = class extends Error {
+  constructor(message, statusCode = 400) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+};
+async function authorizeSettlement(idToken) {
+  if (!idToken) throw new SettlementError("Inicia sesi\xF3n como administrador.", 401);
+  const app = (0, import_app2.getApps)().find((item) => item.name === "sanpi-guest-checkout");
+  if (!app) serverFirestore();
+  const auth = (0, import_auth.getAuth)((0, import_app2.getApps)().find((item) => item.name === "sanpi-guest-checkout"));
+  const user = await auth.verifyIdToken(idToken);
+  if (user.firebase?.sign_in_provider === "anonymous") throw new SettlementError("Acceso restringido.", 403);
+  const email = String(user.email || "").toLowerCase();
+  if (["sanpimarketplace@gmail.com", "sanpimarkeplace@gmail.com", "martin.tavarez.gomez@gmail.com"].includes(email) || user.uid === "jl3RcRbikZWCdw08NLf8kWLOcJB3") return user.uid;
+  const db = serverFirestore();
+  const byUid = await db.collection("user_role_assignments").doc(user.uid).get();
+  const byEmail = email ? await db.collection("user_role_assignments").doc(email).get() : null;
+  if (byUid.data()?.role !== "admin" && byEmail?.data()?.role !== "admin") throw new SettlementError("Solo un administrador puede liquidar \xF3rdenes.", 403);
+  return user.uid;
+}
+async function settleStoreWithReceipt(input, adminUid) {
+  const { storeId, deliveryIds, expenseIds, reference, receiptDataUrl } = input;
+  if (!/^[\w-]{1,120}$/.test(storeId) || !Array.isArray(deliveryIds) || !deliveryIds.length || deliveryIds.length > 50 || deliveryIds.some((id) => typeof id !== "string" || !/^[\w-]{1,120}$/.test(id)) || new Set(deliveryIds).size !== deliveryIds.length || !Array.isArray(expenseIds) || expenseIds.length > 100 || expenseIds.some((id) => typeof id !== "string" || !/^[\w-]{1,120}$/.test(id)) || new Set(expenseIds).size !== expenseIds.length || typeof reference !== "string" || !reference.trim() || reference.length > 100 || !isValidSettlementReceiptDataUrl(receiptDataUrl)) {
+    throw new SettlementError("Selecciona gu\xEDas, referencia e imagen de comprobante v\xE1lidas.");
+  }
+  const db = serverFirestore();
+  const transactions = await db.collection("transactions").where("storeId", "==", storeId).get();
+  const storeSnapshot = await db.collection("stores").doc(storeId).get();
+  if (!storeSnapshot.exists) throw new SettlementError("La tienda ya no existe.");
+  const store = { id: storeId, ...storeSnapshot.data() };
+  const receiptId = crypto.randomUUID();
+  const paidAt = (/* @__PURE__ */ new Date()).toISOString();
+  return db.runTransaction(async (tx) => {
+    const pendingSnapshot = await tx.get(db.collection("expenses").where("storeId", "==", storeId));
+    const pending = pendingSnapshot.docs.filter((doc) => doc.data().deductFromStoreSettlement && !doc.data().settledAt);
+    if (pending.length !== expenseIds.length || pending.some((doc) => !expenseIds.includes(doc.id))) {
+      throw new SettlementError("Esta tienda tiene gastos pendientes. Actualiza Contabilidad y liquida all\xED.");
+    }
+    const deliveries = [];
+    for (const id of deliveryIds) {
+      const ref = db.collection("deliveries").doc(id);
+      const snap = await tx.get(ref);
+      if (!snap.exists) throw new SettlementError(`La gu\xEDa ${id} ya no existe.`);
+      const delivery = { id, ...snap.data() };
+      if (delivery.storeId !== storeId || normalizeDeliveryStatus(delivery.status) !== "entregado" || delivery.storePaidAt) throw new SettlementError(`La gu\xEDa ${id} ya no est\xE1 pendiente de liquidar.`);
+      deliveries.push({ ref, delivery });
+    }
+    const linked = [];
+    for (const item of deliveries) {
+      const aliases = [item.delivery.trackingNumber, item.delivery.externalOrderId, item.delivery.id].filter(Boolean).map((value) => String(value).toLowerCase());
+      const match = transactions.docs.find((doc) => aliases.includes(String(doc.data().trackingNumber || "").toLowerCase()));
+      const snap = match ? await tx.get(match.ref) : null;
+      linked.push({ ref: match?.ref, value: snap?.exists ? { id: snap.id, ...snap.data() } : void 0 });
+    }
+    const expenses = [];
+    for (const id of expenseIds) {
+      const ref = db.collection("expenses").doc(id);
+      const snap = await tx.get(ref);
+      const expense = snap.data();
+      if (!expense || expense.storeId !== storeId || !expense.deductFromStoreSettlement || expense.settledAt || !Number.isFinite(expense.amount) || expense.amount <= 0) throw new SettlementError("Un gasto cambi\xF3 o ya fue aplicado.");
+      expenses.push({ ref, expense });
+    }
+    const sales = deliveries.map((item, index) => reconcileSales([item.delivery], linked[index].value ? [linked[index].value] : [], [store])[0]);
+    if (sales.some((sale) => sale.storePayable <= 0)) {
+      throw new SettlementError("Hay gu\xEDas sin monto pagadero. Rev\xEDsalas en Contabilidad.");
+    }
+    const payables = sales.map((sale) => sale.storePayable);
+    const expenseTotal = expenses.reduce((sum, item) => sum + item.expense.amount, 0);
+    const allocations = allocateStoreExpenses(payables, expenseTotal);
+    const gross = allocations.reduce((sum, item) => sum + item.gross, 0);
+    const paid = gross - expenseTotal;
+    tx.create(db.collection("settlement_receipts").doc(receiptId), { imageDataUrl: receiptDataUrl, storeId, deliveryIds, reference: reference.trim(), amountGross: gross, amountDeducted: expenseTotal, amountNet: paid, createdAt: paidAt, createdBy: adminUid });
+    deliveries.forEach((item, index) => {
+      const allocation = allocations[index];
+      tx.update(item.ref, { storePaidAt: paidAt, storePaidBy: adminUid, storePaidAmount: allocation.paid, storeExpenseDeducted: allocation.deducted, storeSettlementId: receiptId, settlementStatus: "liquidada", settlementReceiptId: receiptId, storePaymentReference: reference.trim() });
+      if (linked[index].ref && linked[index].value) tx.update(linked[index].ref, { storePaidAt: paidAt, storePaidAmount: allocation.paid, settlementStatus: "liquidada", settlementReceiptId: receiptId, storePaymentReference: reference.trim() });
+    });
+    expenses.forEach((item) => tx.update(item.ref, { settledAt: paidAt, settlementReference: reference.trim(), settlementGroupId: receiptId }));
+    return { receiptId, paidAt, count: deliveryIds.length, gross, expenses: expenseTotal, paid, allocations };
+  });
 }
 
 // server.ts
@@ -492,8 +673,8 @@ async function authorizeSachaDispatch(idToken, deliveryId, order) {
     signal: AbortSignal.timeout(1e4)
   });
   if (!documentResponse.ok) return false;
-  const document = await documentResponse.json();
-  const fields = document.fields || {};
+  const document2 = await documentResponse.json();
+  const fields = document2.fields || {};
   const isAdmin = ["sanpimarketplace@gmail.com", "martin.tavarez.gomez@gmail.com"].includes(String(user.email || "").toLowerCase()) && user.emailVerified === true && user.providerUserInfo?.some((provider) => provider.providerId === "google.com");
   const ownsOrder = fields.createdByUid?.stringValue === user.localId;
   const assignedCarrier = fields.deliveryPersonId?.stringValue === user.localId || fields.carrierId?.stringValue === user.localId;
@@ -530,6 +711,18 @@ async function startServer() {
   app.use(import_express.default.urlencoded({ extended: true, limit: "10mb" }));
   app.get("/api/health", (req, res) => {
     res.json({ status: "ok", time: (/* @__PURE__ */ new Date()).toISOString() });
+  });
+  app.post("/api/settlements/store", async (req, res) => {
+    try {
+      const token = String(req.get("authorization") || "").replace(/^Bearer\s+/i, "");
+      const adminUid = await authorizeSettlement(token);
+      const result = await settleStoreWithReceipt(req.body, adminUid);
+      res.json({ success: true, result });
+    } catch (error) {
+      const status = error instanceof SettlementError ? error.statusCode : 500;
+      console.error("Store settlement failed:", error);
+      res.status(status).json({ success: false, message: error instanceof Error ? error.message : "No se pudo liquidar. Int\xE9ntalo de nuevo." });
+    }
   });
   const guestOrderAttempts = /* @__PURE__ */ new Map();
   app.post("/api/checkout/guest", async (req, res) => {
@@ -1138,7 +1331,7 @@ async function startServer() {
         carrierEndpointUrl,
         webhookUrl,
         url,
-        key,
+        key: key2,
         token,
         externalOrderId,
         items,
@@ -1146,7 +1339,7 @@ async function startServer() {
         paymentMethod
       } = req.body || {};
       let rawEndpoint = (endpointUrl || carrierEndpointUrl || webhookUrl || url || "").trim();
-      let rawApiKey = (apiKey || key || token || req.headers["authorization"]?.replace(/^Bearer\s+/i, "") || "").trim();
+      let rawApiKey = (apiKey || key2 || token || req.headers["authorization"]?.replace(/^Bearer\s+/i, "") || "").trim();
       const suppliedStoreId = (storeId || req.body?.store_id || "").trim();
       const resolvedStoreId = !suppliedStoreId || suppliedStoreId === "sxOzEivG9GP9SvaVuF1nVpQZCOu1" ? SACHA_STORE_ID : suppliedStoreId;
       if ((rawEndpoint.startsWith("sk_") || rawEndpoint.startsWith("sanpi_")) && (rawApiKey.startsWith("http://") || rawApiKey.startsWith("https://"))) {

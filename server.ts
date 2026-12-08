@@ -5,6 +5,7 @@ import firebaseAppletConfig from './firebase-applet-config.json';
 import { readPrivateCarrierConfigs, savePrivateCarrierConfig } from './src/lib/privateCarrierConfig';
 import { commitGuestOrder, GuestCheckoutValidationError, isAllowedGuestCheckoutOrigin, readPublicArticle, readPublicLandingPage, readPublicStore, recordGuestCarrierResult, validateGuestOrder } from './src/lib/guestCheckoutServer';
 import { applyCarrierUpdate, authenticateCarrierWebhook, CarrierStatusError, hasCarrierWebhookSecret, parseCarrierUpdate, rotateCarrierWebhookSecret, syncSachaDelivery } from './src/lib/carrierStatusServer';
+import { authorizeSettlement, settleStoreWithReceipt, SettlementError } from './src/lib/settlementServer';
 
 const SACHA_WEBHOOK_URL = 'https://sacha--studio-9195671573-fb490.us-east4.hosted.app/api/logistics-webhook';
 const SACHA_ALTERNATE_WEBHOOK_URL = 'https://www.sachapack.com/api/logistics-webhook';
@@ -83,6 +84,19 @@ async function startServer() {
   // Health check endpoint
   app.get('/api/health', (req, res) => {
     res.json({ status: 'ok', time: new Date().toISOString() });
+  });
+
+  app.post('/api/settlements/store', async (req, res) => {
+    try {
+      const token = String(req.get('authorization') || '').replace(/^Bearer\s+/i, '');
+      const adminUid = await authorizeSettlement(token);
+      const result = await settleStoreWithReceipt(req.body, adminUid);
+      res.json({ success: true, result });
+    } catch (error) {
+      const status = error instanceof SettlementError ? error.statusCode : 500;
+      console.error('Store settlement failed:', error);
+      res.status(status).json({ success: false, message: error instanceof Error ? error.message : 'No se pudo liquidar. Inténtalo de nuevo.' });
+    }
   });
 
   const guestOrderAttempts = new Map<string, { count: number; resetAt: number }>();
