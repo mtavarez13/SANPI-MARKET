@@ -707,6 +707,13 @@ async function startServer() {
   const app = (0, import_express.default)();
   const PORT = Number(process.env.PORT) || 3e3;
   app.set("trust proxy", 1);
+  app.use((req, res, next) => {
+    const hosts = [req.get("host"), req.get("x-forwarded-host")].map((value) => String(value || "").split(",")[0].trim().toLowerCase().split(":")[0]);
+    if (hosts.includes("www.sanpi.com.do") && (req.method === "GET" || req.method === "HEAD") && !req.path.startsWith("/api/")) {
+      return res.redirect(308, `https://sanpi.com.do${req.originalUrl}`);
+    }
+    next();
+  });
   app.use(import_express.default.json({ limit: "10mb" }));
   app.use(import_express.default.urlencoded({ extended: true, limit: "10mb" }));
   app.get("/api/health", (req, res) => {

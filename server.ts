@@ -77,6 +77,16 @@ async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
   app.set('trust proxy', 1);
 
+  // Keep browser sessions on one origin; the www host can otherwise retain stale app data.
+  app.use((req, res, next) => {
+    const hosts = [req.get('host'), req.get('x-forwarded-host')]
+      .map(value => String(value || '').split(',')[0].trim().toLowerCase().split(':')[0]);
+    if (hosts.includes('www.sanpi.com.do') && (req.method === 'GET' || req.method === 'HEAD') && !req.path.startsWith('/api/')) {
+      return res.redirect(308, `https://sanpi.com.do${req.originalUrl}`);
+    }
+    next();
+  });
+
   // Middleware for JSON parsing with ample limit
   app.use(express.json({ limit: '10mb' }));
   app.use(express.urlencoded({ extended: true, limit: '10mb' }));

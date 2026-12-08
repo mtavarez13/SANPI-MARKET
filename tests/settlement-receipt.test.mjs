@@ -1,12 +1,37 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isValidSettlementReceiptDataUrl, MAX_SETTLEMENT_RECEIPT_CHARS } from '../src/lib/settlementReceipt.ts';
+import test from 'node:test';
+import { prepareSettlementReceipt } from '../src/lib/settlementReceipt.ts';
 
-test('settlement requires a small JPEG receipt image', () => {
-  const valid = `data:image/jpeg;base64,${'A'.repeat(120)}`;
-  assert.equal(isValidSettlementReceiptDataUrl(valid), true);
-  assert.equal(isValidSettlementReceiptDataUrl(''), false);
-  assert.equal(isValidSettlementReceiptDataUrl(`data:image/png;base64,${'A'.repeat(120)}`), false);
-  assert.equal(isValidSettlementReceiptDataUrl(`data:image/jpeg;base64,${'A'.repeat(MAX_SETTLEMENT_RECEIPT_CHARS)}`), false);
-  assert.equal(isValidSettlementReceiptDataUrl(`data:image/jpeg;base64,${'A'.repeat(119)}!`), false);
+test('accepts a photo that loads even when image.decode rejects', async () => {
+  const previous = {
+    Image: globalThis.Image,
+    document: globalThis.document,
+    createObjectURL: URL.createObjectURL,
+    revokeObjectURL: URL.revokeObjectURL,
+  };
+  let drawn = false;
+  try {
+    URL.createObjectURL = () => 'blob:receipt';
+    URL.revokeObjectURL = () => {};
+    globalThis.Image = class {
+      naturalWidth = 800;
+      naturalHeight = 1200;
+      decode() { return Promise.reject(new Error('The source image cannot be decoded')); }
+      set src(_value) { queueMicrotask(() => this.onload()); }
+    };
+    globalThis.document = {
+      createElement: () => ({
+        getContext: () => ({ fillRect() {}, drawImage() { drawn = true; } }),
+        toDataURL: () => `data:image/jpeg;base64,${'A'.repeat(200)}`,
+      }),
+    };
+    const result = await prepareSettlementReceipt({ type: 'image/jpeg', size: 2048 });
+    assert.equal(drawn, true);
+    assert.match(result, /^data:image\/jpeg;base64,/);
+  } finally {
+    globalThis.Image = previous.Image;
+    globalThis.document = previous.document;
+    URL.createObjectURL = previous.createObjectURL;
+    URL.revokeObjectURL = previous.revokeObjectURL;
+  }
 });
